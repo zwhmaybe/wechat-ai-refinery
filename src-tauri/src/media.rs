@@ -639,13 +639,20 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let candidates = [
-        r"C:\Users\zwh_admin\tools\ffmpeg-9.0.1-essentials_build\bin\ffmpeg.exe",
-        r"C:\ffmpeg\bin\ffmpeg.exe",
-        r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-    ];
-    for c in candidates {
-        let pb = PathBuf::from(c);
+    // 常见安装位置；用户目录动态取，不写死用户名
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            "tools/ffmpeg/bin/ffmpeg.exe",
+            "tools/ffmpeg-9.0.1-essentials_build/bin/ffmpeg.exe",
+            "scoop/shims/ffmpeg.exe",
+        ] {
+            candidates.push(home.join(rel));
+        }
+    }
+    candidates.push(PathBuf::from("C:/ffmpeg/bin/ffmpeg.exe"));
+    candidates.push(PathBuf::from("C:/Program Files/ffmpeg/bin/ffmpeg.exe"));
+    for pb in candidates {
         if pb.exists() {
             return Some(pb);
         }

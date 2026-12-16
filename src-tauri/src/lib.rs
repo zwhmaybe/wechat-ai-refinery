@@ -13,7 +13,7 @@ pub mod media;
 pub mod media_pull;
 pub mod wechat;
 pub mod orders;
-pub mod hook;
+pub mod diag;
 mod wechat_ui;
 
 use std::collections::HashMap;
@@ -1587,91 +1587,6 @@ fn open_log_dir() -> Result<(), String> {
     }
 }
 
-/// 重启微信 -> 等新进程 -> 启动早期挂 hook -> 轮询抓 key（路 B）。
-/// 必须在微信打开数据库之前把 hook 装好，所以先杀进程再拉起。
-fn restart_weixin_and_hook_capture(
-    app: Option<&AppHandle>,
-    sigs: &[wechat::DbSig],
-    timeout_secs: u64,
-) -> Result<HashMap<String, String>, String> {
-    let exe = wechat::weixin_exe_path()
-        .ok_or("未能定位 Weixin.exe，请在设置里配置微信安装目录或在注册表 InstallPath 写入")?;
-    // 杀进程前先用当前进程的 Weixin.dll 预热特征缓存，重启后第一轮就能直接安装
-    if let Some(p) = wechat::find_weixin_pid() {
-        let _ = hook::probe(p);
-    }
-    let old_pids = wechat::find_weixin_pids();
-    let _ = hidden_command("taskkill")
-        .args(["/IM", "Weixin.exe", "/F"])
-        .output();
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    hidden_command(&exe)
-        .spawn()
-        .map_err(|e| format!("启动微信失败: {e}"))?;
-
-    let start = std::time::Instant::now();
-    let mut sessions: Vec<hook::HookSession> = Vec::new();
-    let mut last_try: HashMap<u32, std::time::Instant> = HashMap::new();
-    let mut found: HashMap<String, String> = HashMap::new();
-    let mut last_emit = std::time::Instant::now();
-    while start.elapsed().as_secs() < timeout_secs {
-        if found.len() >= sigs.len() {
-            break;
-        }
-        // 新版会拉起多个 Weixin.exe，逐个挂上（最多 4 个），避免挂错进程
-        let pids = wechat::find_weixin_pids();
-        let mut candidates: Vec<u32> = pids
-            .iter()
-            .filter(|p| !old_pids.contains(p))
-            .copied()
-            .collect();
-        if candidates.is_empty() && old_pids.is_empty() {
-            candidates = pids;
-        }
-        for pid in candidates.into_iter().take(4) {
-            if sessions.len() >= 4 {
-                break;
-            }
-            let can_try = last_try
-                .get(&pid)
-                .map(|t| t.elapsed().as_millis() >= 800)
-                .unwrap_or(true);
-            if !can_try {
-                continue;
-            }
-            last_try.insert(pid, std::time::Instant::now());
-            match hook::HookSession::install(pid) {
-                Ok(s) => {
-                    log::info!("hook: 重启后已挂到 pid={pid}");
-                    sessions.push(s);
-                }
-                Err(e) => log::debug!("hook: 进程 {pid} 尚未就绪: {e}"),
-            }
-        }
-        for s in sessions.iter_mut() {
-            let got = s.poll(sigs);
-            found.extend(got);
-        }
-        if let Some(app) = app {
-            if last_emit.elapsed().as_secs() >= 1 {
-                last_emit = std::time::Instant::now();
-                let _ = app.emit(
-                    "scan-progress",
-                    serde_json::json!({"phase":"hook","done":found.len(),"total":sigs.len(),"found":found.len()}),
-                );
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    log::info!(
-        "hook: 重启抓取结束，命中 {}/{}，耗时 {:.1}s",
-        found.len(),
-        sigs.len(),
-        start.elapsed().as_secs_f32()
-    );
-    Ok(found)
-}
-
 #[derive(Serialize)]
 pub struct PrepareResult {
     pub out_dir: String,
@@ -1729,15 +1644,12 @@ async fn prepare(app: AppHandle, db_storage: String) -> Result<PrepareResult, St
 
     // 2) 缺的才抓（路 B: Hook；路 A: 内存扫描）
     if !missing.is_empty() {
-        // Hook 通道已弃用（实测 4.2.1.53 抓不到 key），配置里残留的 hook 会被 load() 迁移为 scan，这里恒为 false
-        let hook_mode = config::load().key_source == "hook";
         let pids = wechat::find_weixin_pids();
         let owners = wechat::db_owner_pids(&db_path);
         log::info!(
-            "prepare: Weixin.exe 进程 {:?}，持有会话库的进程 {:?}，密钥方式 {}",
+            "prepare: Weixin.exe 进程 {:?}，持有会话库的进程 {:?}，密钥方式 scan",
             pids,
-            owners,
-            if hook_mode { "hook" } else { "scan" }
+            owners
         );
         // 持有数据库的进程优先，其余 Weixin.exe 也纳入扫描（多开/新版多进程）
         let mut scan_pids: Vec<u32> = owners.clone();
@@ -1748,157 +1660,72 @@ async fn prepare(app: AppHandle, db_storage: String) -> Result<PrepareResult, St
         }
         scan_pids.truncate(8);
 
-        // 2a) Hook 通道：先在当前运行的进程上挂一次（懒加载的库仍可能有 key 调用）
-        if hook_mode {
-            let hook_pids: Vec<u32> = if owners.is_empty() {
-                scan_pids.iter().take(2).copied().collect()
-            } else {
-                owners.clone()
-            };
-            for pid in hook_pids {
-                if valid.len() >= sigs.len() {
-                    break;
-                }
-                let rem: Vec<wechat::DbSig> = missing
-                    .iter()
-                    .filter(|s| !valid.contains_key(&s.rel))
-                    .cloned()
-                    .collect();
-                if rem.is_empty() {
-                    break;
-                }
-                log::info!("prepare: [hook] 在 pid={pid} 上抓取（缺 {} 库）", rem.len());
-                let got = hook::grab_keys(pid, &rem, 8);
-                if !got.is_empty() {
-                    valid.extend(got);
-                    source = "hook";
-                }
-            }
-        }
+        // 内存扫描：持有库的进程优先；快扫 → private 细扫 → 全区域兜底
+        let scan_one = |pid: u32, list: Vec<wechat::DbSig>, step: usize, private: bool, budget: u64, phase: &'static str, app: AppHandle| {
+            let a = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                wechat::scan_keys(pid, &list, step, private, budget, |d, t| {
+                    let _ = a.emit(
+                        "scan-progress",
+                        serde_json::json!({"phase": phase, "done": d, "total": t, "found": 0}),
+                    );
+                })
+            })
+        };
 
-        // 2b) Hook 仍未抓齐：重启微信，启动早期挂 hook（数据库打开瞬间才能截到 key）
-        let mut restarted = false;
-        if hook_mode && valid.len() < sigs.len() {
-            log::info!("prepare: [hook] 当前进程未抓齐，重启微信并在启动早期挂 hook");
-            let rem: Vec<wechat::DbSig> = missing
+        for pid in scan_pids.iter().copied() {
+            if valid.len() >= sigs.len() {
+                break;
+            }
+            let rem1: Vec<wechat::DbSig> = missing
                 .iter()
                 .filter(|s| !valid.contains_key(&s.rel))
                 .cloned()
                 .collect();
-            match restart_weixin_and_hook_capture(Some(&app), &rem, 150) {
-                Ok(got) if !got.is_empty() => {
-                    valid.extend(got);
-                    source = "hook";
-                    restarted = true;
-                }
-                Ok(_) => {
-                    restarted = true;
-                }
-                Err(e) => log::warn!("prepare: [hook] 重启抓取失败: {e}"),
+            if rem1.is_empty() {
+                break;
+            }
+            // 第一段：快扫 step=32
+            let got = scan_one(pid, rem1.clone(), 32, true, 60, "fast", app.clone())
+                .await
+                .unwrap_or_default();
+            log::info!("prepare: pid={pid} 快扫命中 {}", got.len());
+            valid.extend(got);
+
+            // 第二段：private 细扫 step=8
+            let rem2: Vec<wechat::DbSig> = missing
+                .iter()
+                .filter(|s| !valid.contains_key(&s.rel))
+                .cloned()
+                .collect();
+            if !rem2.is_empty() {
+                let got2 = scan_one(pid, rem2, 8, true, 90, "full", app.clone())
+                    .await
+                    .unwrap_or_default();
+                log::info!("prepare: pid={pid} 细扫(private)命中 {}", got2.len());
+                valid.extend(got2);
+            }
+
+            // 第三段：全区域兜底 step=16（仍缺才跑）
+            let rem3: Vec<wechat::DbSig> = missing
+                .iter()
+                .filter(|s| !valid.contains_key(&s.rel))
+                .cloned()
+                .collect();
+            if !rem3.is_empty() {
+                let got3 = scan_one(pid, rem3, 16, false, 120, "deep", app.clone())
+                    .await
+                    .unwrap_or_default();
+                log::info!("prepare: pid={pid} 全区域兜底命中 {}", got3.len());
+                valid.extend(got3);
             }
         }
 
-        if restarted {
-            // 2c) 重启后 hook 仍缺的库，用内存扫描补（路 A 兜底）
-            if valid.len() < sigs.len() {
-                let rem: Vec<wechat::DbSig> = missing
-                    .iter()
-                    .filter(|s| !valid.contains_key(&s.rel))
-                    .cloned()
-                    .collect();
-                if let (Some(pid), false) = (wechat::find_weixin_pid(), rem.is_empty()) {
-                    let got = tauri::async_runtime::spawn_blocking(move || {
-                        wechat::scan_keys(pid, &rem, 32, true, 25, |_, _| {})
-                    })
-                    .await
-                    .unwrap_or_default();
-                    valid.extend(got);
-                }
-            }
-        } else if scan_pids.is_empty() {
-            source = "offline";
-            log::warn!("prepare: 微信未运行，缺 {} 个库无法补抓", missing.len());
-        } else {
-            log::info!(
-                "prepare: 缺 {} 个库，开始扫描 pid {:?}",
-                missing.len(),
-                scan_pids
-            );
-            for pid in scan_pids {
-                if valid.len() >= sigs.len() {
-                    break;
-                }
-                let a1 = app.clone();
-                let m1: Vec<wechat::DbSig> = missing
-                    .iter()
-                    .filter(|s| !valid.contains_key(&s.rel))
-                    .cloned()
-                    .collect();
-                if m1.is_empty() {
-                    break;
-                }
-                let got = tauri::async_runtime::spawn_blocking(move || {
-                    wechat::scan_keys(pid, &m1, 32, true, 60, |d, t| {
-                        let _ = a1.emit(
-                            "scan-progress",
-                            serde_json::json!({"phase":"fast","done":d,"total":t,"found":0}),
-                        );
-                    })
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                log::info!("prepare: pid={pid} 快速扫描命中 {}", got.len());
-                valid.extend(got);
-                let still: Vec<wechat::DbSig> = missing
-                    .iter()
-                    .filter(|s| !valid.contains_key(&s.rel))
-                    .cloned()
-                    .collect();
-                // 细扫：private 堆（约 240MB，优化后 ~11s），比全区域快 20 倍
-                if !still.is_empty() {
-                    let a2 = app.clone();
-                    let s2 = still.clone();
-                    let got8 = tauri::async_runtime::spawn_blocking(move || {
-                        wechat::scan_keys(pid, &s2, 8, true, 90, |d, t| {
-                            let _ = a2.emit(
-                                "scan-progress",
-                                serde_json::json!({"phase":"full","done":d,"total":t,"found":0}),
-                            );
-                        })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    log::info!("prepare: pid={pid} 细扫(private)命中 {}", got8.len());
-                    valid.extend(got8);
-                }
-                // 兜底：仍缺才扫全部区域（shared/mapped，约 930MB，慢）
-                let still2: Vec<wechat::DbSig> = missing
-                    .iter()
-                    .filter(|s| !valid.contains_key(&s.rel))
-                    .cloned()
-                    .collect();
-                if !still2.is_empty() {
-                    let a3 = app.clone();
-                    let got_all = tauri::async_runtime::spawn_blocking(move || {
-                        wechat::scan_keys(pid, &still2, 16, false, 120, |d, t| {
-                            let _ = a3.emit(
-                                "scan-progress",
-                                serde_json::json!({"phase":"full","done":d,"total":t,"found":0}),
-                            );
-                        })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    log::info!("prepare: pid={pid} 全区域兜底扫描命中 {}", got_all.len());
-                    valid.extend(got_all);
-                }
-            }
-            log::info!(
-                "prepare: 扫描结束，共命中 {}，仍缺 {}",
-                valid.len(),
-                sigs.len().saturating_sub(valid.len())
-            );
-        }
+        log::info!(
+            "prepare: 扫描结束，共命中 {}，仍缺 {}",
+            valid.len(),
+            sigs.len().saturating_sub(valid.len())
+        );
     }
 
     if valid.is_empty() {
@@ -2152,29 +1979,11 @@ async fn restart_and_scan(
         .map(PathBuf::from)
         .unwrap_or_else(|| app_data_dir().join("decrypted"));
     let sigs = wechat::build_sigs(&db_path).map_err(|e| e.to_string())?;
-    let hook_mode = config::load().key_source == "hook";
     let a = app.clone();
     let a2 = app.clone();
     let sigs_poll = sigs.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        if hook_mode {
-            // 路 B：重启微信 -> 启动早期挂 hook -> 轮询；仍缺的库再用内存扫描补
-            let mut keys = restart_weixin_and_hook_capture(Some(&a), &sigs_poll, 150)?;
-            let pid = wechat::find_weixin_pid();
-            if keys.len() < sigs_poll.len() {
-                if let Some(p) = pid {
-                    let rem: Vec<_> = sigs_poll
-                        .iter()
-                        .filter(|s| !keys.contains_key(&s.rel))
-                        .cloned()
-                        .collect();
-                    if !rem.is_empty() {
-                        keys.extend(wechat::scan_keys(p, &rem, 32, true, 25, |_, _| {}));
-                    }
-                }
-            }
-            return Ok::<_, String>((keys, pid));
-        }
+        let _ = &sigs_poll; // Hook 通道已弃用，保留变量以兼容后续轮询逻辑
         let exe =
             wechat::weixin_exe_path().ok_or("未能从注册表定位 Weixin.exe，请手动启动微信")?;
         let _ = a.emit(

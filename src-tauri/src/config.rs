@@ -294,12 +294,12 @@ mod key_cache_tests {
     #[test]
     fn cache_key_matches_case_slash_and_trailing_separator_variants() {
         let m = serde_json::json!({
-            "D:\\weixinStroage\\xwechat_files\\acct\\db_storage": {"session\\session.db": "aa"}
+            "D:\\wx_data\\xwechat_files\\acct\\db_storage": {"session\\session.db": "aa"}
         });
         for variant in [
-            "d:/weixinstroage/xwechat_files/acct/db_storage",
-            "D:\\weixinStroage\\xwechat_files\\acct\\db_storage\\",
-            "D:\\weixinStroage\\xwechat_files\\acct\\db_storage",
+            "d:/wx_data/xwechat_files/acct/db_storage",
+            "D:\\wx_data\\xwechat_files\\acct\\db_storage\\",
+            "D:\\wx_data\\xwechat_files\\acct\\db_storage",
         ] {
             let k = find_cached_key(&m, variant).expect("should hit cache");
             assert_eq!(m[k]["session\\session.db"], "aa");
