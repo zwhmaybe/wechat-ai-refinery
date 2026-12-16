@@ -1,0 +1,35 @@
+# ---- 构建产物 ----
+dist/
+release/
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+
+# ---- 本地开发/调试 ----
+.tmp/
+.publish_staging/
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# ---- 本机私有数据（绝不提交） ----
+keys.json
+config.json
+accounts_cache.json
+media_keys.json
+orders.db
+mcp.json
+version_baseline.json
+decrypted/
+backups/
+exports/
+logs/
+
+# ---- 编辑器/系统 ----
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

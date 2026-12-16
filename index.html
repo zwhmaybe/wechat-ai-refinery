@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>微信 AI 提炼</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="topbar" data-tauri-drag-region>
+      <div class="topbar-left" data-tauri-drag-region>
+        <span class="brand" data-tauri-drag-region><img id="brand-logo-sm" class="brand-logo-sm" alt="" />微信 AI 提炼</span>
+        <button id="btn-theme" class="theme-toggle" title="切换浅色/深色">浅色</button>
+        <span id="sync-badge" class="badge ok" title="后台实时监听微信新消息">实时监听</span>
+      </div>
+      <div class="topbar-right">
+        <span id="version-badge" class="badge">检测版本中…</span>
+        <button id="btn-all-missing" class="mini-btn" title="跨会话查看所有未下载的图片/视频">缺失总览</button>
+        <button class="tab active" data-tab="main">提炼</button>
+        <button class="tab" data-tab="settings">设置</button>
+        <div class="win-controls">
+          <button id="win-min" type="button" title="最小化">–</button>
+          <button id="win-max" type="button" title="最大化">□</button>
+          <button id="win-close" type="button" title="关闭">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <section id="tab-main" class="main">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-head">
+          <input id="filter" placeholder="搜索会话…" />
+          <button id="btn-sidebar-collapse" class="panel-collapse" type="button" title="收起会话列表（Ctrl+Shift+B）">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>
+          </button>
+        </div>
+        <div class="sidebar-path">
+          <div id="account-picker" class="account-picker">
+            <button id="account-trigger" class="account-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" title="选择微信账号">
+              <span id="acc-avatar" class="acc-avatar skeleton"></span>
+              <span class="acc-text">
+                <span id="acc-name" class="acc-name">正在识别微信账号</span>
+                <span id="acc-sub" class="acc-sub">检查本机登录记录…</span>
+              </span>
+              <svg class="acc-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div id="account-menu" class="account-menu hidden" role="listbox"></div>
+          </div>
+          <button id="btn-reload" class="reload-btn" type="button" title="重新加载：抓取密钥、解密并刷新会话列表">加载</button>
+        </div>
+        <div id="load-hint" class="hint hidden"></div>
+        <div id="load-progress" class="progress hidden"><div id="progress-bar"></div></div>
+        <div id="session-list" class="sessions">
+          <div class="skeleton-list">
+            <div class="skeleton-row"><i class="sk-avatar"></i><div class="sk-lines"><i class="sk-line w70"></i><i class="sk-line w45"></i></div></div>
+            <div class="skeleton-row"><i class="sk-avatar"></i><div class="sk-lines"><i class="sk-line w60"></i><i class="sk-line w40"></i></div></div>
+            <div class="skeleton-row"><i class="sk-avatar"></i><div class="sk-lines"><i class="sk-line w75"></i><i class="sk-line w50"></i></div></div>
+            <div class="skeleton-row"><i class="sk-avatar"></i><div class="sk-lines"><i class="sk-line w55"></i><i class="sk-line w35"></i></div></div>
+          </div>
+        </div>
+      </aside>
+
+      <button id="btn-sidebar-expand" class="panel-rail rail-left hidden" type="button" title="展开会话列表（Ctrl+Shift+B）" aria-label="展开会话列表">
+        <span class="rail-stack">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          <span class="rail-label">会话</span>
+        </span>
+      </button>
+
+      <section class="chat">
+        <div class="chat-head">
+          <div id="chat-title">选择一个会话</div>
+          <div id="chat-sub" class="hint"></div>
+        </div>
+
+        <div class="filter-bar">
+          <label class="filter-label">消息类型</label>
+          <select id="msg-type-filter" title="按类型筛选消息">
+            <option value="">全部类型</option>
+            <option value="文本">文本</option>
+            <option value="图片">图片</option>
+            <option value="视频">视频</option>
+            <option value="语音">语音</option>
+            <option value="表情">表情</option>
+            <option value="卡片">卡片 / 文件 / 链接</option>
+            <option value="位置">位置</option>
+            <option value="音视频通话">音视频通话</option>
+            <option value="系统">系统消息</option>
+            <option value="未识别">未识别 ⚠</option>
+          </select>
+          <span id="msg-count" class="hint">0 条</span>
+          <button id="btn-missing" class="mini-btn" title="列出本会话本地缺失的图片/视频">缺失媒体</button>
+          <span class="flex-spacer"></span>
+          <button id="date-range-trigger" class="date-range-trigger" type="button" title="按日期范围筛选并提炼">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M3 9.5h18M8 3v3M16 3v3"/></svg>
+            <span id="date-range-text">全部时间</span>
+          </button>
+          <span id="date-range-clear" class="date-range-clear hidden" title="清除日期范围">✕</span>
+        </div>
+
+        <div class="messages-wrap">
+          <div id="msg-list" class="messages">
+            <div class="empty">左侧选择会话后显示消息</div>
+          </div>
+          <button id="btn-to-latest" class="to-latest hidden" title="跳到最新消息">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14M5 12l7 7 7-7" />
+            </svg>
+            <span id="to-latest-badge" class="to-latest-badge hidden">0</span>
+          </button>
+        </div>
+
+        <div class="refine-box">
+          <div class="row refine-row">
+            <input id="extra-prompt" class="grow" placeholder="额外要求（可选）：例如「重点提取可复用的 Prompt 和工具链接」" />
+            <button id="btn-refine" class="primary">AI 提炼</button>
+          </div>
+          <div id="refine-status" class="hint"></div>
+        </div>
+      </section>
+
+      <button id="btn-ai-expand" class="panel-rail rail-right hidden" type="button" title="展开 AI 提炼面板（Ctrl+Shift+A）" aria-label="展开 AI 提炼面板">
+        <span class="rail-stack">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+          <span class="rail-label">AI 提炼</span>
+        </span>
+      </button>
+
+      <!-- AI 提炼：进度与结果（对话框右侧常驻面板） -->
+      <aside id="ai-side" class="ai-side">
+        <div id="ai-resize" class="ai-resize" title="拖动调整面板宽度"></div>
+        <div class="ai-side-head">
+          <span class="ai-side-title">AI 提炼</span>
+          <span class="ai-side-head-right">
+            <span id="ai-side-state" class="badge">空闲</span>
+            <button id="btn-open-orders" class="mini-btn order-open-btn" type="button" title="打开订单助手">订单<span id="orders-tab-badge" class="orders-tab-badge hidden"></span></button>
+            <button id="btn-ai-collapse" class="panel-collapse" type="button" title="收起 AI 面板（Ctrl+Shift+A）">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6l6 6-6 6M5 6l6 6-6 6"/></svg>
+            </button>
+          </span>
+        </div>
+        <div class="ai-side-progress">
+          <div class="ai-orb small">
+            <div class="ai-ring r1"></div>
+            <div class="ai-ring r2"></div>
+            <div class="ai-ring r3"></div>
+            <div class="ai-core"></div>
+          </div>
+          <div id="ai-status" class="ai-status">选择会话并点「AI 提炼」，进度会显示在这里。</div>
+          <div class="ai-progress"><div id="ai-progress-bar"></div></div>
+        </div>
+        <div id="ai-log-wrap" class="ai-log-wrap hidden">
+          <div class="ai-log-head">
+            <span>解析步骤</span>
+            <span id="ai-log-count" class="hint"></span>
+          </div>
+          <ul id="ai-log" class="ai-log"></ul>
+        </div>
+        <div class="ai-side-result-head">
+          <span>提炼结果</span>
+          <div class="mcp-actions">
+            <button id="mcp-share" type="button" class="hidden" disabled>共享结果</button>
+            <button id="btn-ai-copy" disabled>复制</button>
+          </div>
+        </div>
+        <pre id="result" class="result">还没有结果</pre>
+      </aside>
+    </section>
+
+    <!-- 日期范围选择 -->
+    <div id="date-modal" class="dp-backdrop hidden">
+      <div class="dp-panel date-modal">
+        <div class="date-modal-head">
+          <span class="date-modal-title">日期范围</span>
+          <button id="date-modal-close" class="date-modal-x" type="button" title="关闭">✕</button>
+        </div>
+        <div class="date-modal-fields">
+          <div class="dp" id="dp-from">
+            <span class="dp-label">从</span>
+            <input class="dp-input" readonly placeholder="选择日期" />
+            <span class="dp-clear" title="清空">✕</span>
+          </div>
+          <div class="dp" id="dp-to">
+            <span class="dp-label">到</span>
+            <input class="dp-input" readonly placeholder="选择日期" />
+            <span class="dp-clear" title="清空">✕</span>
+          </div>
+        </div>
+        <div class="date-modal-quick">
+          <button type="button" data-quick="today">今天</button>
+          <button type="button" data-quick="3">近 3 天</button>
+          <button type="button" data-quick="7">近 7 天</button>
+          <button type="button" data-quick="30">近 30 天</button>
+          <button type="button" data-quick="all">全部时间</button>
+        </div>
+        <div class="date-modal-foot">
+          <span class="hint">应用后，消息列表与 AI 提炼都按此范围处理。</span>
+          <span class="flex-spacer"></span>
+          <button id="date-modal-clear" type="button">清除</button>
+          <button id="date-modal-apply" class="primary" type="button">应用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 已隐藏会话（右键菜单进入，可逐条或全部恢复） -->
+    <div id="hidden-modal" class="dp-backdrop hidden">
+      <div class="dp-panel hidden-modal">
+        <div class="hidden-modal-head">
+          <span class="hidden-modal-title">已隐藏的会话 <span id="hidden-modal-count" class="hidden-modal-count"></span></span>
+          <button id="hidden-modal-close" class="date-modal-x" type="button" title="关闭">✕</button>
+        </div>
+        <div id="hidden-modal-list" class="hidden-modal-list"></div>
+        <div class="hidden-modal-foot">
+          <span class="hint">恢复后重新出现在会话列表，聊天记录不受影响。</span>
+          <span class="flex-spacer"></span>
+          <button id="hidden-modal-restore-all" type="button">全部恢复</button>
+          <button id="hidden-modal-done" class="primary" type="button">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="orders-modal" class="orders-modal hidden" role="dialog" aria-label="订单助手">
+      <div class="orders-modal-panel orders-page">
+        <div class="orders-modal-head">
+          <span class="orders-modal-title">订单助手</span>
+          <button id="btn-close-orders" class="mini-btn" type="button">关闭</button>
+        </div>
+        <div id="orders-pane-settings" class="orders-pane">
+          <div class="orders-settings-grid">
+            <div class="orders-settings-left">
+              <div class="card-title-row">
+                <span class="card-title">抓取与清洗</span>
+                <button id="btn-order-settings-save" class="primary">保存</button>
+              </div>
+              <div class="hint">命中触发关键词的微信消息会被抓取，由 AI 先判断是不是订单并清洗：是订单才进「待确认」，非订单进「已过滤」；由人工确认后才正式入账。</div>
+              <div class="order-svc">
+                <span class="card-title">抓取服务</span>
+                <span id="order-svc-state" class="badge">已停止</span>
+                <button id="btn-order-svc-start" class="primary" type="button">启动</button>
+                <button id="btn-order-svc-stop" type="button">关闭</button>
+                <span id="order-svc-detail" class="hint"></span>
+              </div>
+              <label class="order-check"><input id="order-redact" type="checkbox" /> 提炼发送前脱敏（手机号 / 身份证 / 银行卡 / 邮箱 → 占位符；订单识别不受影响）</label>
+              <div class="order-settings-row">
+                <label for="order-followup-hours">跟进超时阈值（小时）</label>
+                <input id="order-followup-hours" type="number" min="1" max="720" style="width:90px" />
+                <label for="order-webhook">确认后 Webhook（可选）</label>
+                <input id="order-webhook" type="text" placeholder="https://…" spellcheck="false" style="flex:1;min-width:200px" />
+              </div>
+              <div class="order-settings-row">
+                <label for="order-model">清洗模型</label>
+                <input id="order-model" type="text" list="order-model-list" placeholder="留空跟随供应商；填 speed 等快速模型更快" spellcheck="false" style="flex:1;min-width:220px" />
+                <datalist id="order-model-list"></datalist>
+              </div>
+              <div class="hint">订单清洗要等 AI 返回，模型越轻越快。可填网关里的 <code>speed</code> 这类无推理链模型（比 glm-5.3-flash 快约一倍）；留空则用当前供应商默认模型。</div>
+              <div class="card-title" style="margin-top:10px">触发关键词</div>
+              <div class="hint">只有新消息命中关键词的会话才送 AI 分析（省 token、防闲聊误判）。逗号或换行分隔；填 <code>*</code> 表示所有新消息都送 AI；留空使用内置默认。</div>
+              <textarea id="order-keywords" rows="2" spellcheck="false" placeholder="下单, 订货, 要货, 来一单…"></textarea>
+              <div class="card-title" style="margin-top:10px">清洗提示词</div>
+              <textarea id="order-prompt" rows="5" spellcheck="false" placeholder="留空使用内置默认提示词（判断是否订单 + 清洗订单字段 JSON）"></textarea>
+            </div>
+            <div class="orders-settings-right">
+              <div class="card-title-row">
+                <span class="card-title">抓取与清洗数据</span>
+                <div class="order-data-tabs">
+                  <button id="order-data-tab-active" class="modal-tab active" type="button">当前</button>
+                  <button id="order-data-tab-history" class="modal-tab" type="button">历史</button>
+                  <button id="order-data-tab-rejected" class="modal-tab" type="button">已过滤</button>
+                </div>
+                <button id="btn-order-data-refresh" class="mini-btn" type="button">刷新</button>
+              </div>
+              <div id="order-multi-bar" class="order-multi-bar">
+                <label class="order-multi-all"><input id="order-multi-all" type="checkbox" /> 全选</label>
+                <span id="order-multi-count" class="hint"></span>
+                <span class="flex-spacer"></span>
+                <button id="btn-extract-selected" type="button" class="mini-btn" disabled>批量提取</button>
+                <button id="btn-orders-complete" type="button" class="primary" disabled>标记完成</button>
+              </div>
+              <div id="order-data-list" class="order-data-list"><div class="hint">暂无抓取/清洗数据</div></div>
+              <div id="order-data-detail" class="order-data-detail hidden"></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div id="extract-modal" class="orders-modal hidden" role="dialog" aria-label="提取消息">
+      <div class="orders-modal-panel orders-page extract-panel">
+        <div class="orders-modal-head">
+          <span class="orders-modal-title" id="extract-title">提取消息</span>
+          <button id="btn-extract-close" class="mini-btn" type="button">关闭</button>
+        </div>
+        <div class="extract-toolbar">
+          <span id="extract-kw" class="order-src kw hidden"></span>
+          <span id="extract-meta" class="hint"></span>
+          <span class="flex-spacer"></span>
+          <button id="btn-extract-all" type="button" class="mini-btn">全选</button>
+          <button id="btn-extract-copy" type="button" class="mini-btn">复制选中</button>
+          <button id="btn-extract-refine" type="button" class="primary">提炼选中</button>
+        </div>
+        <div id="extract-drafts" class="extract-drafts hidden"></div>
+        <div id="extract-list" class="extract-list"></div>
+        <div id="extract-result" class="extract-result hidden">
+          <div class="card-title-row">
+            <span class="card-title">提炼结果</span>
+            <button id="btn-extract-result-copy" type="button" class="mini-btn">复制</button>
+          </div>
+          <div id="extract-progress" class="xb-progress hidden">
+            <div class="xb-progress-top">
+              <span id="extract-progress-text" class="xb-progress-text">正在准备…</span>
+              <span id="extract-progress-pct" class="xb-progress-pct">0%</span>
+            </div>
+            <div class="xb-progress-track"><div id="extract-progress-bar" class="xb-progress-bar"></div></div>
+            <div class="xb-steps">
+              <span class="xb-step" data-step="read"><i></i>读取消息</span>
+              <span class="xb-step" data-step="attach"><i></i>解析附件</span>
+              <span class="xb-step" data-step="image"><i></i>识别图片</span>
+              <span class="xb-step" data-step="voice"><i></i>转写语音</span>
+              <span class="xb-step" data-step="ai"><i></i>AI 清洗</span>
+            </div>
+            <div id="extract-progress-log" class="xb-log"></div>
+          </div>
+          <div id="extract-result-text" class="order-reply-text"></div>
+        </div>
+      </div>
+    </div>
+
+    <section id="tab-settings" class="hidden settings">
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">微信存储路径</span>
+          <span id="wechat-path-mode" class="badge">系统自动识别</span>
+        </div>
+        <div class="row" style="flex-wrap:wrap;margin-top:10px">
+          <input id="wechat-storage-path" type="text" aria-label="微信存储路径" spellcheck="false" style="flex:1;min-width:240px" placeholder="自动读取微信设置中的存储路径" />
+          <button id="btn-wechat-path-browse" type="button">选择文件夹</button>
+          <button id="btn-wechat-path-save" type="button" class="primary">保存并识别</button>
+          <button id="btn-wechat-path-auto" type="button">恢复系统默认</button>
+          <button id="btn-wechat-path-diag" type="button">诊断路径</button>
+          <button id="btn-wechat-dir" type="button">打开微信目录</button>
+        </div>
+        <div id="wechat-path-status" class="hint" role="status" style="margin-top:8px;overflow-wrap:anywhere">读取中…</div>
+        <pre id="wechat-path-diag" class="path-diag hidden"></pre>
+        <div class="hint" style="margin-top:8px">默认读取微信注册表及系统存储位置。手动设置支持 xwechat_files、其父目录、账号目录或 db_storage；保存后重新识别账号。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">AI 供应商</span>
+          <button id="btn-prov-new" class="primary">+ 新增供应商</button>
+        </div>
+        <div class="hint" style="margin-bottom:10px">点「使用」切换当前提炼使用的供应商；点「测试」验证连通性；可保存多个随时切换。</div>
+        <div id="prov-rows" class="prov-rows"></div>
+        <div class="voice-transcription-settings">
+          <label for="transcription-model">语音转写</label>
+          <div class="row">
+            <select id="transcription-provider" aria-label="语音转写供应商" style="width:auto;min-width:150px"></select>
+            <input id="transcription-model" type="text" value="whisper-1" placeholder="whisper-1" aria-label="语音转写模型" />
+            <button id="btn-save-transcription-model" type="button">保存</button>
+          </div>
+          <div id="transcription-status" class="hint" role="status" style="margin-top:6px">正在检测该供应商是否支持音频转写…</div>
+          <div class="hint">使用所选供应商的 OpenAI 兼容 <code>/audio/transcriptions</code> 接口（如 whisper-1）。选「跟随当前供应商」时沿用提炼用的那一个。点击语音卡片上的「转文字」会直接把这条语音发到这里选定的供应商，不再二次确认；结果缓存在本机。</div>
+        </div>
+      </div>
+
+      <div class="card mcp-card" id="mcp-card">
+        <div class="card-title-row">
+          <div class="mcp-actions">
+            <span class="card-title">MCP 外部调用</span>
+            <span id="mcp-status" class="badge" role="status">读取中</span>
+          </div>
+          <div class="mcp-actions">
+            <label class="mcp-port">本机端口 <input id="mcp-port" type="number" min="1024" max="65535" step="1" required disabled /></label>
+            <button id="mcp-save" type="button" disabled>保存更改</button>
+            <button id="mcp-toggle" type="button" class="primary" disabled>启动服务</button>
+          </div>
+        </div>
+        <div class="hint">仅限这台电脑。启用后随应用启动，退出时停止。持有令牌的应用可用当前 AI 供应商提炼文本，可能产生费用。</div>
+        <div id="mcp-message" class="hint err hidden" role="alert"></div>
+        <div class="mcp-grid">
+          <div class="mcp-block">
+            <div class="mcp-label">应用接入 · Streamable HTTP</div>
+            <div class="mcp-actions">
+              <code id="mcp-endpoint"></code>
+              <button id="mcp-address" type="button" disabled>复制地址</button>
+            </div>
+            <div class="mcp-actions">
+              <button id="mcp-config" type="button" disabled>复制 MCP 配置</button>
+              <button id="mcp-token" type="button" disabled>复制令牌</button>
+              <button id="mcp-rotate" type="button" disabled>重置令牌</button>
+            </div>
+            <div class="hint">配置含访问令牌。手动接入时，请求头填 <code>Authorization: Bearer 你的令牌</code>。</div>
+          </div>
+          <div class="mcp-block">
+            <div class="mcp-actions">
+              <label for="mcp-origins" class="mcp-label">允许调用的网页来源</label>
+              <button id="mcp-example" type="button" disabled>复制网页示例</button>
+            </div>
+            <textarea id="mcp-origins" rows="2" spellcheck="false" placeholder="https://work.example.com&#10;http://localhost:5173" disabled></textarea>
+            <div class="hint">每行一个 HTTPS 或本机 HTTP 来源，不带路径。留空禁止网页跨域请求。示例使用 fetch，运行时输入令牌。</div>
+          </div>
+        </div>
+        <div class="mcp-actions mcp-foot">
+          <span class="hint" id="mcp-sharing">提炼完成后，点右侧「共享结果」可供外部读取这一份摘要。</span>
+          <button id="mcp-revoke" type="button" class="hidden">撤回共享</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">提炼提示词（系统）</div>
+        <textarea id="refine-prompt" rows="6"></textarea>
+        <div class="row"><button id="btn-save-prompt" class="primary">保存</button></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">微信版本</span>
+          <span id="ver-current-badge" class="badge">检查中…</span>
+        </div>
+        <div id="ver-summary" class="ver-summary">检查中…</div>
+        <div id="ver-hint" class="hint" style="margin-top:6px"></div>
+        <div id="ver-installed" class="ver-installed hidden"></div>
+        <div class="row" style="margin-top:10px;flex-wrap:wrap">
+          <button id="btn-ver-refresh" type="button" class="mini-btn">刷新</button>
+          <button id="btn-ver-open-dir" type="button" class="mini-btn">打开安装目录</button>
+          <button id="btn-ver-download" type="button" class="primary">下载支持版本</button>
+          <button id="btn-guard-refresh" type="button" class="mini-btn hidden">刷新状态（旧）</button>
+          <button id="btn-lock-version" type="button" class="mini-btn hidden">记录版本基线（旧）</button>
+        </div>
+        <div id="guard-status" class="hint hidden"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">环境扫描</span>
+          <button id="btn-env-scan" class="primary">扫描并抓取</button>
+        </div>
+        <div class="hint">检查微信进程、版本、数据库、登录状态、密钥缓存和进程内存；<b>缺少密钥时会当场扫描内存并自动写入缓存</b>，抓完点左上角「加载」即可解密。密钥只在微信登录后的短暂窗口期留在内存，建议：重启微信 → 扫码登录 → 立刻点这个按钮。</div>
+        <div class="order-lock-row" style="margin-top:6px">
+          <button id="btn-keys-view" type="button" class="mini-btn">查看密钥明文</button>
+          <span id="keys-view-count" class="hint"></span>
+        </div>
+        <div id="keys-detail" class="keys-detail hidden"></div>
+        <div id="env-scan-result" class="env-scan-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">数据与安全</span>
+        </div>
+        <div class="order-lock-row">
+          <span id="lock-status" class="hint">应用锁未启用</span>
+          <input id="lock-pin" type="password" maxlength="12" placeholder="4-12 位 PIN" style="width:160px" />
+          <button id="btn-lock-set" type="button">启用应用锁</button>
+          <button id="btn-lock-clear" type="button">关闭应用锁</button>
+          <button id="btn-lock-now" type="button">立即锁定</button>
+        </div>
+        <div class="hint" style="margin-top:6px">应用锁：启动时需要输入 PIN 才能进入（PIN 在本机加盐哈希保存）。订单库每次变更自动备份到 backups 目录；确认订单后可推送 Webhook。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">运行日志</span>
+          <span id="log-size" class="badge">读取中</span>
+        </div>
+        <div class="hint" id="log-path">读取中…</div>
+        <div class="row" style="margin-top:10px;flex-wrap:wrap">
+          <label class="log-level-label">级别
+            <select id="log-level">
+              <option value="error">仅错误</option>
+              <option value="warn">警告及以上</option>
+              <option value="info">信息（默认）</option>
+              <option value="debug">调试（详细）</option>
+            </select>
+          </label>
+          <button id="btn-log-view" class="primary">查看最近 200 行</button>
+          <button id="btn-log-open">打开日志文件夹</button>
+          <button id="btn-log-refresh">刷新</button>
+          <button id="btn-log-clear">清空</button>
+        </div>
+        <div class="hint" style="margin-top:8px">
+          日志只写本机 <code>%APPDATA%\wechat-ai-refinery\logs</code>，单文件 4MB、保留最近 5 份。排查抓不到密钥 / 解密失败 / 版本变化时，先切到「调试」，复现一次，再把日志发出来。
+        </div>
+        <pre id="log-pre" class="log-pre hidden"></pre>
+      </div>
+
+      <div class="card brand-card">
+        <div class="brand-head">
+          <img id="brand-logo" class="brand-logo" alt="微信 AI 提炼 logo" />
+          <div>
+            <div class="brand-name">微信 AI 提炼</div>
+            <div class="brand-slogan">本地聊天记录 · 结构化提炼 · 数据不出本机</div>
+          </div>
+        </div>
+        <div class="about-row">
+          <span class="about-label">联系作者</span>
+          <span class="about-qq">QQ：<a id="link-qq" class="qq-link" title="点击打开 QQ 会话">1011890989</a></span>
+          <button id="btn-copy-qq" type="button" class="icon-btn">复制 QQ</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="prov-modal" class="dp-backdrop hidden">
+      <div class="dp-panel prov-modal">
+        <div class="hidden-modal-head">
+          <span class="hidden-modal-title" id="prov-modal-title">新增供应商</span>
+          <div class="prov-head-actions">
+            <button id="btn-prov-preset-deepseek" type="button" title="一键填入 DeepSeek 官方配置">+ DeepSeek 官方</button>
+            <button id="prov-modal-x" class="date-modal-x" type="button" title="关闭">✕</button>
+          </div>
+        </div>
+        <div class="prov-modal-body">
+          <div class="form">
+            <label>名称<input id="p-name" /></label>
+            <label>协议
+              <select id="p-protocol">
+                <option value="openai">OpenAI 兼容</option>
+                <option value="anthropic">Anthropic</option>
+              </select>
+            </label>
+            <label class="full">Base URL<input id="p-base" placeholder="https://api.openai.com/v1" /></label>
+            <label class="full">API Key
+              <div class="field-row">
+                <input id="p-key" type="password" autocomplete="off" placeholder="sk-..." />
+                <button id="btn-key-eye" type="button" class="icon-btn" title="显示明文">👁</button>
+              </div>
+            </label>
+            <label class="full">模型
+              <div class="field-row">
+                <select id="p-model-select" class="grow"></select>
+                <button id="btn-prov-models" type="button" class="icon-btn" title="从 Base URL 拉取可用模型">获取模型</button>
+              </div>
+              <input id="p-model-custom" class="hidden" placeholder="手动输入模型名，例如 gpt-4o-mini" />
+            </label>
+            <label>Temperature<input id="p-temp" type="number" step="0.1" /></label>
+            <label>Max Tokens<input id="p-max" type="number" /></label>
+            <label class="full">额外请求头（每行 Name: Value）
+              <textarea id="p-headers" rows="3" placeholder="X-Api-Version: 2024-01-01"></textarea>
+            </label>
+          </div>
+          <div id="prov-status" class="hint"></div>
+        </div>
+        <div class="hidden-modal-foot">
+          <span class="flex-spacer"></span>
+          <button id="prov-modal-cancel" type="button">取消</button>
+          <button id="prov-modal-save" class="primary" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="missing-panel" class="missing-panel hidden">
+      <div class="mp-head">
+        <span id="mp-title">缺失媒体</span>
+        <button id="mp-close" class="mp-x" title="收起到底部（可点击恢复）">—</button>
+      </div>
+      <div id="mp-summary" class="mp-summary"></div>
+      <div class="mp-hint">
+        <b>完全缺失</b> = 连缩略图都没有，聊天里显示占位；<b>仅缩略图/封面</b> = 能看但模糊、或只能看封面不能播。<br>
+        微信的图片/视频走加密通道，第三方无法直接下载。点「定位」把微信召到前台，手动在搜索框打开该会话一次即可；程序会自动检测补齐。
+      </div>
+      <div id="mp-list" class="mp-list"></div>
+    </div>
+    <button id="missing-fab" class="missing-fab hidden" title="展开缺失媒体清单">
+      <span class="fab-icon">▣</span>
+      <span class="fab-text">缺失媒体</span>
+      <span id="fab-badge" class="fab-badge">0</span>
+    </button>
+    <div id="cookie-modal" class="dp-backdrop hidden">
+      <div class="dp-panel cookie-panel">
+        <div class="hidden-modal-head">
+          <span class="hidden-modal-title">链接登录（Cookie）</span>
+          <button id="cookie-close" class="date-modal-x" type="button" title="关闭">✕</button>
+        </div>
+        <div class="cookie-body">
+          <div id="cookie-url" class="hint"></div>
+          <div class="hint" style="margin:6px 0 8px">
+            在浏览器登录该站点后，F12 → Network → 任一请求 → 复制 Request Headers 里的 Cookie 整行粘贴到这里。
+          </div>
+          <textarea id="cookie-input" rows="4" placeholder="sessionid=...; token=..."></textarea>
+        </div>
+        <div class="hidden-modal-foot">
+          <span class="flex-spacer"></span>
+          <button id="cookie-cancel" type="button">取消</button>
+          <button id="cookie-save" class="primary" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+    <div id="file-preview-modal" class="dp-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fp-title">
+      <div class="dp-panel cookie-panel">
+        <div class="hidden-modal-head">
+          <span class="hidden-modal-title" id="fp-title">附件预览</span>
+          <span id="fp-status" role="status"></span>
+          <button id="fp-open" type="button">打开原件</button>
+          <button id="fp-reveal" type="button">定位</button>
+          <button id="fp-expand" type="button" aria-pressed="false">最大化</button>
+          <button id="fp-close" class="date-modal-x" type="button" title="关闭预览" aria-label="关闭预览">✕</button>
+        </div>
+        <div class="cookie-body">
+          <div id="fp-body" class="fp-body"></div>
+        </div>
+      </div>
+    </div>
+    <div id="ctx-picker" class="am-overlay hidden">
+      <div class="am-panel ctx-panel">
+        <div class="am-head">
+          <span class="am-title">本次提炼包含</span>
+          <span id="ctx-hint" class="am-sum"></span>
+          <button id="ctx-close" class="mp-x" type="button" title="关闭">✕</button>
+        </div>
+        <div class="am-hint">勾选的项目会解析内容（图片看画面、文件提正文、链接抓网页）；取消勾选的只把名称/地址带进 AI 上下文，不解析。</div>
+        <div id="ctx-list" class="ctx-list"></div>
+        <div class="ctx-foot">
+          <button id="ctx-select-all" type="button">全选</button>
+          <button id="ctx-none" type="button">全不选</button>
+          <span class="flex-spacer"></span>
+          <button id="ctx-cancel" type="button">取消</button>
+          <button id="ctx-start" class="primary" type="button">开始提炼</button>
+        </div>
+      </div>
+    </div>
+    <div id="allmissing-overlay" class="am-overlay hidden">
+      <div class="am-panel">
+        <div class="am-head">
+          <span class="am-title">缺失媒体总览</span>
+          <span id="am-summary" class="am-sum"></span>
+          <button id="am-close" class="mp-x" title="关闭">✕</button>
+        </div>
+        <div class="am-hint">
+          有<b>完全缺失</b>的会话排在最前，其余按体积降序。点会话展开明细，点「跳转」切到该会话并打开缺失清单。<br>
+          <b>完全缺失</b> = 连缩略图都没有，聊天里显示占位；<b>仅缩略图/封面</b> = 能看但模糊，或只能看封面不能播。<br>
+          微信的图片/视频走加密通道，第三方无法直接下载；在微信里点一次后本程序会自动检测补齐。
+        </div>
+        <div id="am-list" class="am-list"></div>
+      </div>
+    </div>
+    <div id="lock-screen" class="lock-screen hidden">
+      <div class="lock-box">
+        <div class="lock-title">应用已锁定</div>
+        <input id="lock-pin-input" type="password" maxlength="12" placeholder="输入 PIN 解锁" />
+        <button id="lock-unlock-btn" class="primary" type="button">解锁</button>
+        <div id="lock-error" class="hint err"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

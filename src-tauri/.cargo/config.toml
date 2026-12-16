@@ -1,0 +1,3 @@
+# 让 gnu 链接静态 WebView2Loader（单 exe 分发，不依赖旁边 dll）
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-L", "native/x64"]
