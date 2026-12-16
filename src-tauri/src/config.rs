@@ -215,8 +215,15 @@ fn find_cached_key<'a>(m: &'a serde_json::Value, db_storage: &'a str) -> Option<
 }
 
 pub fn load_keys(db_storage: &str) -> std::collections::HashMap<String, String> {
-    let p = keys_cache_file();
-    let m: serde_json::Value = fs::read_to_string(&p)
+    load_keys_from(&keys_cache_file(), db_storage)
+}
+
+/// 从指定缓存文件读密钥（测试注入临时路径，避免读写真实 keys.json）
+fn load_keys_from(
+    p: &std::path::Path,
+    db_storage: &str,
+) -> std::collections::HashMap<String, String> {
+    let m: serde_json::Value = fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -247,8 +254,16 @@ fn merge_keys_into(
 /// 合并写入：保留该账号下已有的库密钥，只覆盖同名项。
 /// 不能整体替换——一次「只验证到部分库」的运行会把其它库的密钥永久裁掉。
 pub fn save_keys(db_storage: &str, keys: &std::collections::HashMap<String, String>) {
-    let p = keys_cache_file();
-    let mut m: serde_json::Value = fs::read_to_string(&p)
+    save_keys_to(&keys_cache_file(), db_storage, keys)
+}
+
+/// 写到指定缓存文件（测试注入临时路径，避免污染真实 keys.json）
+fn save_keys_to(
+    p: &std::path::Path,
+    db_storage: &str,
+    keys: &std::collections::HashMap<String, String>,
+) {
+    let mut m: serde_json::Value = fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(serde_json::json!({}));
@@ -256,7 +271,7 @@ pub fn save_keys(db_storage: &str, keys: &std::collections::HashMap<String, Stri
     if let Some(dir) = p.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let _ = fs::write(&p, serde_json::to_string_pretty(&m).unwrap_or_default());
+    let _ = fs::write(p, serde_json::to_string_pretty(&m).unwrap_or_default());
 }
 
 #[cfg(test)]
@@ -321,6 +336,43 @@ mod key_cache_tests {
         let v = &m["D:\\Weixin\\xwechat_files\\acct\\db_storage"];
         assert_eq!(v["session\\session.db"], "new");
         assert_eq!(v["contact\\contact.db"], "keep");
+    }
+
+    // 持久化测试：用临时文件，绝不读写真实 %APPDATA%\\keys.json
+    #[test]
+    fn save_then_load_roundtrip_on_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("keys.json");
+        let acct = "D:\\acct\\db_storage";
+        let k1 = map(&[("message\\message_0.db", "aaa"), ("session\\session.db", "bbb")]);
+        save_keys_to(&p, acct, &k1);
+        let got = load_keys_from(&p, acct);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["session\\session.db"], "bbb");
+        // 再写一次只更新一个库，另一个必须保留
+        save_keys_to(&p, acct, &map(&[("session\\session.db", "ccc")]));
+        let got2 = load_keys_from(&p, acct);
+        assert_eq!(got2.len(), 2, "不应裁掉其它库");
+        assert_eq!(got2["session\\session.db"], "ccc");
+        assert_eq!(got2["message\\message_0.db"], "aaa");
+    }
+
+    #[test]
+    fn load_from_missing_file_returns_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("nope.json");
+        assert!(load_keys_from(&p, "D:\\anything").is_empty());
+    }
+
+    #[test]
+    fn two_accounts_do_not_leak_into_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("keys.json");
+        save_keys_to(&p, "D:\\a\\db_storage", &map(&[("session\\session.db", "aa")]));
+        save_keys_to(&p, "E:\\b\\db_storage", &map(&[("session\\session.db", "bb")]));
+        assert_eq!(load_keys_from(&p, "D:\\a\\db_storage")["session\\session.db"], "aa");
+        assert_eq!(load_keys_from(&p, "E:\\b\\db_storage")["session\\session.db"], "bb");
+        assert!(load_keys_from(&p, "F:\\c\\db_storage").is_empty());
     }
 }
 
